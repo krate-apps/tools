@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """
-Canonical JSON + RSA-SHA256 signing for BINARIES_CATALOG.json.
+Canonical JSON + ML-DSA-65 signing for BINARIES_CATALOG.json.
 
 Signed message = UTF-8 bytes of:
   json.dumps(catalog_without_signature, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
+
+The signing key is an ML-DSA-65 PKCS#8 PEM, unencrypted (see ai/docs/signing/key.md).
+CI should set KRATE_MANIFEST_KEY_BINARIES.
+Zen verifies with zenfw::crypto::verify_catalog_signature_b64 (signing_purpose::binaries / embedded binaries_catalog).
+
+Requires OpenSSL >= 3.5 in PATH (pkeyutl -sign -rawin).
 """
 from __future__ import annotations
 
@@ -11,10 +17,15 @@ import argparse
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+
+def openssl_bin() -> str:
+    return os.environ.get("OPENSSL_BIN") or shutil.which("openssl") or "openssl"
 
 
 def normalize_pem_secret(pem: str, *, kind: str) -> str:
@@ -37,14 +48,48 @@ def normalize_pem_secret(pem: str, *, kind: str) -> str:
     return s
 
 
+def prepare_signing_key_pem(private_key_pem: str) -> str:
+    """Return unencrypted PKCS#8 PEM suitable for openssl pkeyutl -sign (ML-DSA)."""
+    pem = normalize_pem_secret(private_key_pem, kind="private")
+    if "BEGIN PUBLIC KEY" in pem:
+        raise ValueError("A public key was provided where a private key is required")
+    if "ENCRYPTED" in pem:
+        raise ValueError("Encrypted private keys are not supported; use unencrypted PKCS#8")
+
+    with tempfile.TemporaryDirectory(prefix="me-cat-keyprep-") as td:
+        base = Path(td)
+        raw_path = base / "raw.pem"
+        raw_path.write_text(pem, encoding="utf-8", newline="\n")
+        os.chmod(raw_path, 0o600)
+
+        r = subprocess.run(
+            [openssl_bin(), "pkey", "-in", str(raw_path), "-noout", "-text"],
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            header = pem.split("\n", 1)[0]
+            raise RuntimeError(
+                "Invalid signing private key PEM. Expected unencrypted ML-DSA-65 PKCS#8 "
+                f"(-----BEGIN PRIVATE KEY-----). Got: {header}\n{(r.stderr or r.stdout or '').strip()}"
+            )
+        blob = (r.stdout or "") + (r.stderr or "")
+        if "ML-DSA" not in blob and "ml-dsa" not in blob.lower():
+            raise RuntimeError(
+                "Signing key is not ML-DSA (OpenSSL >= 3.5 required). "
+                "See ai/docs/signing/key.md"
+            )
+        return pem
+
+
 def canonical_catalog_json(catalog: dict[str, object]) -> str:
     """Must stay aligned with zenfw::catalog_canonical_utf8 (sorted keys at every object)."""
     return json.dumps(catalog, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
-def sign_sha256_openssl(private_key_pem: str, message_utf8: bytes) -> str:
-    """Return base64-encoded RSA-SHA256 signature."""
-    pem = normalize_pem_secret(private_key_pem, kind="private")
+def sign_mldsa_openssl(private_key_pem: str, message_utf8: bytes) -> str:
+    """Return base64-encoded ML-DSA-65 detached signature."""
+    pem = prepare_signing_key_pem(private_key_pem)
     with tempfile.TemporaryDirectory(prefix="me-cat-sign-") as td:
         base = Path(td)
         key_path = base / "key.pem"
@@ -56,16 +101,33 @@ def sign_sha256_openssl(private_key_pem: str, message_utf8: bytes) -> str:
         msg_path.write_bytes(message_utf8)
 
         r = subprocess.run(
-            ["openssl", "dgst", "-sha256", "-sign", str(key_path), "-out", str(sig_path), str(msg_path)],
+            [
+                openssl_bin(),
+                "pkeyutl",
+                "-sign",
+                "-inkey",
+                str(key_path),
+                "-rawin",
+                "-in",
+                str(msg_path),
+                "-out",
+                str(sig_path),
+            ],
             capture_output=True,
             text=True,
         )
         if r.returncode != 0:
             err = (r.stderr or r.stdout or "").strip()
             raise RuntimeError(
-                "openssl dgst -sign failed. " + err
+                "openssl pkeyutl -sign failed. Expected ML-DSA-65 PEM + OpenSSL >= 3.5 "
+                "(see ai/docs/signing/key.md). " + err
             )
         return base64.b64encode(sig_path.read_bytes()).decode("ascii")
+
+
+# Back-compat alias used by older call sites / scripts.
+def sign_sha256_openssl(private_key_pem: str, message_utf8: bytes) -> str:
+    return sign_mldsa_openssl(private_key_pem, message_utf8)
 
 
 def attach_signature(catalog: dict[str, object], private_key_pem: str) -> None:
@@ -73,11 +135,11 @@ def attach_signature(catalog: dict[str, object], private_key_pem: str) -> None:
     if "signature" in catalog:
         raise ValueError("catalog must not contain signature before signing")
     canon = canonical_catalog_json(catalog).encode("utf-8")
-    catalog["signature"] = sign_sha256_openssl(private_key_pem, canon)
+    catalog["signature"] = sign_mldsa_openssl(private_key_pem, canon)
 
 
 def verify_catalog_file(catalog_path: Path, public_key_pem: str) -> bool:
-    """Verify with `openssl dgst -sha256 -verify` (matches zenfw)."""
+    """Verify with `openssl pkeyutl -verify -rawin` (matches zenfw)."""
     obj = json.loads(catalog_path.read_text(encoding="utf-8"))
     sig_b64 = obj.pop("signature", None)
     if not isinstance(sig_b64, str) or not sig_b64:
@@ -95,7 +157,19 @@ def verify_catalog_file(catalog_path: Path, public_key_pem: str) -> bool:
         msg_path.write_bytes(canon)
         sig_path.write_bytes(sig_raw)
         r = subprocess.run(
-            ["openssl", "dgst", "-sha256", "-verify", str(pub_path), "-signature", str(sig_path), str(msg_path)],
+            [
+                openssl_bin(),
+                "pkeyutl",
+                "-verify",
+                "-pubin",
+                "-inkey",
+                str(pub_path),
+                "-rawin",
+                "-in",
+                str(msg_path),
+                "-sigfile",
+                str(sig_path),
+            ],
             capture_output=True,
             text=True,
         )

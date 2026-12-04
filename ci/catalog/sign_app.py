@@ -11,7 +11,7 @@ Behaviour:
   - If the input file already has a `signature` field — even an `UNSIGNED-...`
     placeholder from used-tools/catalog/app.py — it is stripped before
     signing. The placeholder is the expected dev/source-tree shape; the .deb
-    release pipeline calls this script to swap it for a real RSA-SHA256 signature.
+    release pipeline calls this script to swap it for a real ML-DSA-65 signature.
   - The private key is read from $KRATE_MANIFEST_PRIVATE_KEY (same env var
     used by used-tools/manifest/gen_manifest.py, so build-deb.sh can keep a single export
     pattern). Override with --private-key-env.
@@ -44,7 +44,7 @@ def main() -> int:
     ap.add_argument(
         "--private-key-env",
         default="KRATE_MANIFEST_PRIVATE_KEY",
-        help="Environment variable holding RSA PEM private key (default: KRATE_MANIFEST_PRIVATE_KEY).",
+        help="Environment variable holding ML-DSA-65 PEM private key (default: KRATE_MANIFEST_PRIVATE_KEY).",
     )
     args = ap.parse_args()
 
