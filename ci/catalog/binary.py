@@ -128,6 +128,39 @@ class Discovered:
     published_at: str
     slot: str
     version: str
+    channel: str
+
+
+def infer_channel(version: str, prerelease: bool) -> str:
+    if prerelease:
+        return "beta"
+    lowered = version.lower()
+    if any(token in lowered for token in ("alpha", "beta", "rc", "pre")):
+        return "beta"
+    return "stable"
+
+
+def load_locks(path: Path) -> dict[tuple[str, str], str]:
+    """Return {(family, slot): reason} from locks.json next to this script."""
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    locks: dict[tuple[str, str], str] = {}
+    rows = raw.get("locks") if isinstance(raw, dict) else raw
+    if not isinstance(rows, list):
+        return {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        family = str(row.get("family") or "").strip()
+        slot = str(row.get("slot") or "").strip()
+        if not family or not slot:
+            continue
+        locks[(family, slot)] = str(row.get("reason") or "").strip()
+    return locks
 
 
 def discover_all(rules: list[dict[str, str]], env: dict[str, str]) -> list[Discovered]:
@@ -146,6 +179,7 @@ def discover_all(rules: list[dict[str, str]], env: dict[str, str]) -> list[Disco
                 continue
             tag = rel.get("tag_name") or ""
             published = rel.get("published_at") or ""
+            prerelease = bool(rel.get("prerelease"))
             for asset in rel.get("assets") or []:
                 name = asset.get("name") or ""
                 if not name.endswith(".deb"):
@@ -165,6 +199,7 @@ def discover_all(rules: list[dict[str, str]], env: dict[str, str]) -> list[Disco
                         published_at=published,
                         slot=slot,
                         version=version,
+                        channel=infer_channel(version, prerelease),
                     )
                 )
     return out
@@ -193,6 +228,12 @@ def main() -> int:
         default=os.environ.get("SIGNING_KEY_ID", ""),
         help="Optional signing_key_id field (included in signed payload before signature)",
     )
+    parser.add_argument(
+        "--locks",
+        type=Path,
+        default=Path(__file__).resolve().parent / "locks.json",
+        help="JSON list of locked family/slot pairs that must not be installed",
+    )
     args = parser.parse_args()
 
     if not args.snapshot_tag:
@@ -204,6 +245,7 @@ def main() -> int:
 
     env = gh_env()
     discovered = discover_all(DEFAULT_RULES, env)
+    locks = load_locks(args.locks)
     if not discovered:
         print("No matching .deb assets found on configured repos.", file=sys.stderr)
         return 1
@@ -220,8 +262,14 @@ def main() -> int:
         for family_id in sorted(by_family.keys()):
             rows = by_family[family_id]
             default_slot = ""
-            if rows:
-                best = max(rows, key=lambda x: x.published_at or "")
+            unlocked_stable = [
+                row
+                for row in rows
+                if row.channel == "stable" and (family_id, row.slot) not in locks
+            ]
+            pool = unlocked_stable or [row for row in rows if (family_id, row.slot) not in locks] or rows
+            if pool:
+                best = max(pool, key=lambda x: x.published_at or "")
                 default_slot = best.slot
 
             slots_out: list[dict] = []
@@ -260,16 +308,21 @@ def main() -> int:
                     args.copy_debs_to.mkdir(parents=True, exist_ok=True)
                     (args.copy_debs_to / d.deb_name).write_bytes(deb_path.read_bytes())
 
-                slots_out.append(
-                    {
-                        "slot": d.slot,
-                        "version": d.version,
-                        "deb_url": deb_url,
-                        "sha256": digest,
-                        "install_base": install_base,
-                        "deb_filenames": [d.deb_name],
-                    }
-                )
+                slot_row: dict[str, object] = {
+                    "slot": d.slot,
+                    "version": d.version,
+                    "channel": d.channel,
+                    "deb_url": deb_url,
+                    "sha256": digest,
+                    "install_base": install_base,
+                    "deb_filenames": [d.deb_name],
+                }
+                lock_reason = locks.get((family_id, d.slot))
+                if lock_reason is not None:
+                    slot_row["locked"] = True
+                    if lock_reason:
+                        slot_row["lock_reason"] = lock_reason
+                slots_out.append(slot_row)
 
             families_json.append({"id": family_id, "default_slot": default_slot, "slots": slots_out})
 
