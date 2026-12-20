@@ -3,9 +3,9 @@ Version: @VERSION@-@REVISION@
 Architecture: @ARCHITECTURE@
 Maintainer: @MAINTAINER@
 Installed-Size: @SIZE@
-Provides: libtorrent-rasterbar2.0, libtorrent-rasterbar
-Conflicts: libtorrent-rasterbar2.0
-Replaces: libtorrent-rasterbar, libtorrent-rasterbar2.0
+Provides: libtorrent-rasterbar@SOVERSION@, libtorrent-rasterbar
+Conflicts: libtorrent-rasterbar@SOVERSION@
+Replaces: libtorrent-rasterbar, libtorrent-rasterbar@SOVERSION@
 Section: libs
 Priority: optional
 Multi-Arch: same

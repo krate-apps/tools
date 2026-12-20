@@ -94,9 +94,29 @@ mkdir -p "$TARGET_DESTDIR/pkg_python/usr/lib/python3/dist-packages"
 echo "====> Checking installed files in $SOURCE_DIR"
 find "$SOURCE_DIR" -type f -name "*libtorrent*" | sort
 echo "====> Copying shared libraries for runtime package"
-LIB_PATTERN="libtorrent-rasterbar.so.2.0.*"
-SO_FILES=$(find "$SRC_DIR" -type f -name "$LIB_PATTERN")
-SOLINK_FILES=$(find "$SRC_DIR" -type l -name "libtorrent-rasterbar.so.2.0")
+# SONAME is major.minor (2.0 for 2.0.x, 2.1 for 2.1.x). Search the build tree
+# and the install prefix so both 2.0 and 2.1 packages can be produced.
+SO_SEARCH_ROOTS=("$SRC_DIR" "$SOURCE_DIR" "$DESTDIR")
+SO_REAL=$(find "${SO_SEARCH_ROOTS[@]}" -type f -name 'libtorrent-rasterbar.so.*' 2>/dev/null \
+    | grep -E 'libtorrent-rasterbar\.so\.[0-9]+\.[0-9]+(\.[0-9]+)?$' \
+    | sort -V | tail -1)
+SOVERSION=""
+if [ -n "$SO_REAL" ]; then
+    SO_BASE=$(basename "$SO_REAL")
+    SO_REST=${SO_BASE#libtorrent-rasterbar.so.}
+    SOVERSION=$(printf '%s\n' "$SO_REST" | awk -F. '{print $1 "." $2}')
+fi
+if [ -z "$SOVERSION" ]; then
+    echo "ERROR: Could not determine libtorrent-rasterbar SONAME"
+    echo "Directories searched:"
+    find "$SRC_DIR" -type d | grep -v CMakeFiles | sort
+    find "$SRC_DIR" "$SOURCE_DIR" "$DESTDIR" -name 'libtorrent-rasterbar.so*' 2>/dev/null || true
+    exit 1
+fi
+echo "====> Detected SONAME ${SOVERSION} from ${SO_REAL}"
+LIB_PATTERN="libtorrent-rasterbar.so.${SOVERSION}*"
+SO_FILES=$(find "${SO_SEARCH_ROOTS[@]}" -type f -name "$LIB_PATTERN" 2>/dev/null)
+SOLINK_FILES=$(find "${SO_SEARCH_ROOTS[@]}" -type l -name "libtorrent-rasterbar.so.${SOVERSION}" 2>/dev/null)
 if [ -n "$SO_FILES" ]; then
     echo "Found shared library files:"
     echo "$SO_FILES"
@@ -111,17 +131,19 @@ if [ -n "$SO_FILES" ]; then
         cp -P "$SOLINK" "$TARGET_DESTDIR/pkg_runtime/usr/lib/x86_64-linux-gnu/"
     done
     cd "$TARGET_DESTDIR/pkg_runtime/usr/lib/x86_64-linux-gnu/"
-    SO_VERSION=$(ls libtorrent-rasterbar.so.2.0.* | sort | head -1)
-    if [ -n "$SO_VERSION" ] && [ ! -L "libtorrent-rasterbar.so.2.0" ]; then
-        ln -sf "$SO_VERSION" "libtorrent-rasterbar.so.2.0"
+    SO_VERSION=$(ls libtorrent-rasterbar.so."${SOVERSION}".* | sort | head -1)
+    if [ -n "$SO_VERSION" ] && [ ! -e "libtorrent-rasterbar.so.${SOVERSION}" ]; then
+        ln -sf "$SO_VERSION" "libtorrent-rasterbar.so.${SOVERSION}"
     fi
     cd - > /dev/null
+    printf '%s\n' "$SOVERSION" > "$TARGET_DESTDIR/SONAME"
 else
     echo "ERROR: Could not find any libtorrent-rasterbar.so files anywhere!"
     echo "Searched with pattern: $LIB_PATTERN"
     echo "Directories searched:"
     find "$SRC_DIR" -type d | grep -v CMakeFiles | sort
     find "." -type f -name "libtorrent-rasterbar.so*"
+    exit 1
 fi
 if [ -d "$SOURCE_DIR/include/libtorrent" ]; then
     echo "Copying include files from $SOURCE_DIR/include/"
@@ -151,7 +173,7 @@ if [ -n "$SODEV_FILES" ]; then
     cd "$TARGET_DESTDIR/pkg_dev/usr/lib/x86_64-linux-gnu/"
     if [ -f "libtorrent-rasterbar.so" ] && [ ! -L "libtorrent-rasterbar.so" ]; then
         # mv "libtorrent-rasterbar.so" "libtorrent-rasterbar.so.orig"
-        ln -sf "libtorrent-rasterbar.so.2.0" "libtorrent-rasterbar.so"
+        ln -sf "libtorrent-rasterbar.so.${SOVERSION}" "libtorrent-rasterbar.so"
     fi
     cd - > /dev/null
 fi
@@ -168,7 +190,7 @@ if [ -n "$FOUND_CMAKE" ]; then
 else
     echo "✗ CMake files not found, generating minimal config files"
     mkdir -p "$CMAKE_DEST"
-    LIBTORRENT_VERSION="2.0.0"
+    LIBTORRENT_VERSION="${SOVERSION}.0"
     SO_VERSION_FILE=$(find "$TARGET_DESTDIR" -name "libtorrent-rasterbar.so.*.*" | head -1)
     [ -n "$SO_VERSION_FILE" ] && LIBTORRENT_VERSION=$(basename "$SO_VERSION_FILE" | sed 's/libtorrent-rasterbar.so.//')
 
