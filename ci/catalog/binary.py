@@ -27,6 +27,12 @@ DEFAULT_RULES: list[dict[str, str]] = [
 ]
 
 
+def version_key(value: str) -> tuple[int, ...]:
+    """Numeric version key so 0.16.30 beats 0.16.25 and 5.3.1 beats 5.2.1."""
+    parts = [int(part) for part in re.findall(r"\d+", value or "")]
+    return tuple(parts) if parts else (0,)
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -269,7 +275,7 @@ def main() -> int:
             ]
             pool = unlocked_stable or [row for row in rows if (family_id, row.slot) not in locks] or rows
             if pool:
-                best = max(pool, key=lambda x: x.published_at or "")
+                best = max(pool, key=lambda x: (version_key(x.version or x.slot), x.published_at or ""))
                 default_slot = best.slot
 
             slots_out: list[dict] = []
