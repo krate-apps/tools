@@ -2,7 +2,7 @@
 """
 Build applications/CATALOG.json from applications/**/meta.yaml + manifest.yaml.
 
-Official apps get dev placeholder bundle fields (replace at release/signing time).
+Core apps get dev placeholder bundle fields (replace at release/signing time).
 """
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def local_logo_path(kind: str, app_dir: Path, app_id: str) -> str:
     controller transparently falls back to the shipped brand default on miss. Existing files with a
     different basename (`logo.png`, etc.) are still detected and preferred for backward compat.
     """
-    deployed_kind = "official" if kind == "official" else "community"
+    deployed_kind = "core" if kind == "core" else "community"
     canonical = f"/applications/{deployed_kind}/{app_dir.name}/{app_id}.png"
 
     for ext in LOCAL_LOGO_EXTS:
@@ -106,13 +106,13 @@ def build_app(kind: str, app_dir: Path) -> dict:
     logo = local_logo_path(kind, app_dir, app_id)
 
     links = normalize_links(meta.get("links") if isinstance(meta.get("links"), dict) else {})
-    lane = "official" if kind == "official" else "community"
+    lane = "core" if kind == "core" else "community"
     links["krate_docs"] = f"https://runkrate.com/docs/software/{lane}/{app_id}"
 
     entry: dict = {
         "id": app_id,
         "name": name,
-        "type": "official" if kind == "official" else "community",
+        "type": "core" if kind == "core" else "community",
         "category": category,
         "tier": tier,
         "install_mode": install_mode,
@@ -134,8 +134,8 @@ def build_app(kind: str, app_dir: Path) -> dict:
     if isinstance(uio, dict) and uio:
         entry["ui_options"] = uio
 
-    if kind == "official":
-        entry["bundle_url"] = f"https://cdn.krate.io/bundles/official/{app_id}/latest.tar.gz"
+    if kind == "core":
+        entry["bundle_url"] = f"https://cdn.krate.io/bundles/core/{app_id}/latest.tar.gz"
         entry["bundle_sha256"] = PLACEHOLDER_SHA256
         entry["bundle_signature"] = "UNSIGNED-PLACEHOLDER-REGENERATE-IN-RELEASE-PIPELINE"
 
@@ -168,11 +168,11 @@ def main() -> int:
     args = parser.parse_args()
 
     pairs: list[tuple[str, Path]] = []
-    pairs.extend(discover("official", APPS / "official-apps"))
+    pairs.extend(discover("core", APPS / "apps-core"))
     pairs.extend(discover("community", APPS / "community-apps"))
     if not pairs:
         # Packaged layout under /opt/Krate/share/applications
-        pairs.extend(discover("official", APPS / "official"))
+        pairs.extend(discover("core", APPS / "core"))
         pairs.extend(discover("community", APPS / "community"))
 
     apps = [build_app(kind, d) for kind, d in pairs]
