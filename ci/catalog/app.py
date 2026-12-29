@@ -20,6 +20,28 @@ OUT = APPS / "CATALOG.json"
 SCHEMA = ROOT / "ai" / "docs" / "ecommerce" / "schemas" / "catalog.schema.json"
 
 LINK_FALLBACK = "https://runkrate.com/docs/"
+_MANAGE_ACTIONS = ("password", "apikey", "port")
+_MANAGE_VIA = ("env", "servarr")
+
+
+def normalize_manage(raw: object) -> dict:
+    """Publish explicit manage.<action> as true (env) or {via: env|servarr}."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for action in _MANAGE_ACTIONS:
+        if action not in raw:
+            continue
+        value = raw[action]
+        if value is True:
+            out[action] = True
+            continue
+        if isinstance(value, dict):
+            via = value.get("via")
+            if via in _MANAGE_VIA:
+                out[action] = {"via": via}
+    return out
+
 # Valid 64-hex placeholder until CI injects real bundle hashes
 PLACEHOLDER_SHA256 = "0" * 64
 LOCAL_LOGO_EXTS = (".png", ".webp", ".jpg", ".jpeg", ".gif", ".svg")
@@ -129,6 +151,10 @@ def build_app(kind: str, app_dir: Path) -> dict:
     ag = manifest.get("autogen")
     if isinstance(ag, list) and ag:
         entry["autogen"] = [str(x) for x in ag if isinstance(x, str)]
+
+    manage = normalize_manage(manifest.get("manage"))
+    if manage:
+        entry["manage"] = manage
 
     uio = meta.get("ui_options")
     if isinstance(uio, dict) and uio:
